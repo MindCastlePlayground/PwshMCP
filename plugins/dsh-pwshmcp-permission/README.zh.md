@@ -16,8 +16,10 @@
 ## 双向透明保证
 
 1. **对 PwshMCP Server 透明**：插件通过标准 MCP stdio（JSON-RPC 2.0 `initialize`、`tools/call` `run` / `status` / `output` / `cancel`）连接 `PwshMcp.Host.exe mcp`。PwshMCP 服务端、Broker 与 Tray 无需任何改动，完全不感知此类命令与普通 MCP 客户端发起的命令的区别。
-2. **对 DSH 会话内部透明**：`pwshmcp-workspace` 预设底层使用 `{ sandbox: 'workspace-write', approval: 'ask' }`，在 `tools/execute` 环绕瀑布流中透明拦截并返回 DSH 原生规范输出结构（`PwshForegroundResult`、`write`、`edit`）。模型看到的系统上下文、工具 Schema、终端卡片与 Diff 卡片与原工作区模式完全一致。
+2. **对 DSH 会话内部透明**：`pwshmcp-workspace` 预设底层使用 `{ sandbox: 'workspace-write', approval: 'ask' }`，在 `tools/execute` 环绕瀑布流中透明拦截并返回 DSH 原生规范输出结构（`PwshForegroundResult`、`write`、`edit`）。模型看到的系统上下文、工具 Schema、终端卡片、Diff 卡片，以及 `NO_COLOR`/`PAGER`/`GIT_PAGER` 环境变量覆盖与 `ctx.shell` 超时上限，均与原生 `dsh-pwsh-sandbox` / `dsh-pwsh-local` 保持一致。
 3. **其他工具放行**：非命令执行与非文件写入工具直接交回 `next()`。
+
+> **PowerShell 引擎与 UTF-8 说明**：PwshMCP 执行器已内置 UTF-8（无 BOM）编码前导，并默认每条命令启动全新的 `-NoProfile -NonInteractive` 进程。为保障提权路径可信，PwshMCP 按 `Program Files\PowerShell\7\pwsh.exe` → Windows PowerShell 5.1 探测（跳过 Store/PATH 版 `pwsh.exe`）；即使回退到 5.1 也能正常输出 UTF-8。`write`/`edit` 转发脚本顶部带有可读注释，便于在 PwshMCP 历史中直接回顾修改目标。
 
 ## 在 DSH 中安装
 

@@ -16,8 +16,10 @@ A self-contained DeepSeek Harness (DSH) Cordis plugin bundle that adds the `pwsh
 ## Transparency Guarantees
 
 1. **PwshMCP Server**: The plugin speaks standard MCP over stdio (`initialize` -> `tools/call` `run` / `status` / `output` / `cancel`) to `PwshMcp.Host.exe mcp`. PwshMCP Server, Broker, and Tray require zero changes and see standard MCP requests.
-2. **DSH Session**: The `pwshmcp-workspace` preset uses `{ sandbox: 'workspace-write', approval: 'ask' }` and intercepts at the `tools/execute` around-dispatch waterfall, returning DSH's exact canonical tool output shapes (`PwshForegroundResult`, `write`, `edit`). System prompts, tool schemas, terminal cards, and diff cards remain identical to `workspace-write`.
+2. **DSH Session**: The `pwshmcp-workspace` preset uses `{ sandbox: 'workspace-write', approval: 'ask' }` and intercepts at the `tools/execute` around-dispatch waterfall, returning DSH's exact canonical tool output shapes (`PwshForegroundResult`, `write`, `edit`). System prompts, tool schemas, terminal cards, diff cards, `NO_COLOR`/`PAGER`/`GIT_PAGER` env overrides, and `ctx.shell` timeout ceilings remain aligned with native `dsh-pwsh-sandbox` / `dsh-pwsh-local`.
 3. **Other Tools**: Non-shell, non-mutating tools are never intercepted.
+
+> **PowerShell Engine & UTF-8 Note**: PwshMCP already pins UTF-8 (no BOM) output encoding in its executor wrapper and launches a fresh `-NoProfile -NonInteractive` process per command. For trusted elevation, PwshMCP probes `Program Files\PowerShell\7\pwsh.exe` then Windows PowerShell 5.1 (skipping Microsoft Store/PATH `pwsh.exe`), while DSH local sandboxes may use a Store `pwsh.exe` if present. Both emit clean UTF-8.
 
 ## Installation in DSH
 

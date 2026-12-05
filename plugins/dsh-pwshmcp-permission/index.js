@@ -27,6 +27,7 @@ import {
   PwshMcpPrivileges,
   ResultKinds,
   SandboxModes,
+  ShellEnvOverrides,
   ToolNames,
 } from './lib/constants.js'
 import { executeEditViaPwshMcp, executeWriteViaPwshMcp } from './lib/fs-bridge.js'
@@ -173,9 +174,10 @@ function toErrorResult(error) {
  *
  * @param {{ exitCode: number, stdout: string, stderr: string, timedOut: boolean, cancelled: boolean }} run
  * @param {number} timeoutMs
+ * @param {boolean} includeSandbox
  * @returns {{ isError: false, value: Record<string, unknown>, content: [] }}
  */
-function toShellSuccessResult(run, timeoutMs) {
+function toShellSuccessResult(run, timeoutMs, includeSandbox) {
   return {
     isError: false,
     content: [],
@@ -188,27 +190,61 @@ function toShellSuccessResult(run, timeoutMs) {
       timeoutMs,
       stdout: { text: run.stdout, truncated: false },
       stderr: { text: run.stderr, truncated: false },
-      sandbox: { mode: SandboxModes.WORKSPACE_WRITE, denied: false },
+      ...(includeSandbox ? { sandbox: { mode: SandboxModes.WORKSPACE_WRITE, denied: false } } : {}),
     },
   }
 }
 
 /**
- * Collect DSH managed environment variables (`$env:DSH_*`) if `shellEnv` is composed.
+ * Resolve effective foreground timeout matching `dsh-pwsh-local` defaults and ceiling.
+ *
+ * @param {object} ctx
+ * @param {number | undefined} requestedMs
+ * @returns {number}
+ */
+function resolveShellTimeoutMs(ctx, requestedMs) {
+  const shellConfig = (ctx.get?.('shell') ?? ctx.shell)?.config
+  const defaultMs = typeof shellConfig?.timeoutMs === 'number' && Number.isFinite(shellConfig.timeoutMs) && shellConfig.timeoutMs > 0
+    ? shellConfig.timeoutMs
+    : Defaults.COMMAND_TIMEOUT_MS
+  const maxMs = typeof shellConfig?.maxTimeoutMs === 'number' && Number.isFinite(shellConfig.maxTimeoutMs) && shellConfig.maxTimeoutMs > 0
+    ? shellConfig.maxTimeoutMs
+    : Defaults.MAX_COMMAND_TIMEOUT_MS
+  const candidate = requestedMs ?? defaultMs
+  return Math.min(candidate, maxMs)
+}
+
+/**
+ * Whether the mounted `ctx.shell` executor advertises sandbox confinement.
+ *
+ * @param {object} ctx
+ * @returns {boolean}
+ */
+function hasConfiningShell(ctx) {
+  const shellService = ctx.get?.('shell') ?? ctx.shell
+  return shellService?.sandboxMode !== undefined
+}
+
+/**
+ * Collect DSH model-friendly env overrides (`NO_COLOR`, `PAGER`, `GIT_PAGER`)
+ * merged with managed `$env:DSH_*` variables from `ctx.shellEnv`.
  *
  * @param {object} ctx
  * @param {object} exec
- * @returns {Record<string, string> | undefined}
+ * @returns {Record<string, string>}
  */
-function collectDshEnv(ctx, exec) {
+function collectShellEnv(ctx, exec) {
   const shellEnv = ctx.get?.('shellEnv') ?? ctx.shellEnv
-  if (typeof shellEnv?.collect !== 'function') return undefined
-  try {
-    const collected = shellEnv.collect(exec)
-    return collected && typeof collected === 'object' ? collected : undefined
-  } catch {
-    return undefined
+  let dshEnv
+  if (typeof shellEnv?.collect === 'function') {
+    try {
+      const collected = shellEnv.collect(exec)
+      if (collected && typeof collected === 'object') dshEnv = collected
+    } catch {
+      // Ignore shellEnv collection errors; keep base overrides.
+    }
   }
+  return { ...ShellEnvOverrides, ...dshEnv }
 }
 
 /**
@@ -285,8 +321,8 @@ export function apply(ctx, rawConfig = {}) {
   async function runShellViaPwshMcp(exec, shell, scope) {
     const cwd = resolveExistingCwd(shell.workdir, scope.workspaceRoot)
     const taskName = buildTaskName(scope.workspaceRoot, shell.description)
-    const env = collectDshEnv(ctx, exec)
-    const timeoutMs = shell.timeoutMs ?? Defaults.COMMAND_TIMEOUT_MS
+    const env = collectShellEnv(ctx, exec)
+    const timeoutMs = resolveShellTimeoutMs(ctx, shell.timeoutMs)
 
     if (shell.runInBackground) {
       return startBackgroundViaPwshMcp({ ctx, client, exec, shell, cwd, taskName, env })
@@ -306,7 +342,7 @@ export function apply(ctx, rawConfig = {}) {
     if (run.cancelled) {
       return toErrorResult(Object.assign(new Error('tool call aborted'), { name: 'AbortError', code: ErrorCodes.TOOL_ABORTED }))
     }
-    return toShellSuccessResult(run, timeoutMs)
+    return toShellSuccessResult(run, timeoutMs, hasConfiningShell(ctx))
   }
 
   /**

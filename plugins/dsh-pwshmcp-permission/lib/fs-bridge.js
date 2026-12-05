@@ -32,16 +32,23 @@ export class BridgeFsError extends Error {
 /**
  * Build a PowerShell script that atomically writes UTF-8 (no BOM) text to
  * `targetPath`, creating parent directories when needed. Both path and content
- * are passed as base64 UTF-8 to avoid shell escaping or newline corruption.
+ * are passed as base64 UTF-8 to avoid shell escaping or newline corruption,
+ * preceded by a readable comment line for PwshMCP Tray audit review.
  *
  * @param {string} targetPath
  * @param {string} content
+ * @param {string} [auditComment]
  * @returns {string}
  */
-export function buildAtomicWriteScript(targetPath, content) {
+export function buildAtomicWriteScript(targetPath, content, auditComment) {
   const pathB64 = Buffer.from(targetPath, 'utf8').toString('base64')
-  const contentB64 = Buffer.from(content, 'utf8').toString('base64')
+  const contentBuf = Buffer.from(content, 'utf8')
+  const contentB64 = contentBuf.toString('base64')
+  const header = (auditComment ?? `write ${targetPath} (${contentBuf.byteLength} bytes)`)
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
   return [
+    `# ${header}`,
     "$ErrorActionPreference = 'Stop'",
     `$p = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${pathB64}'))`,
     `$b = [System.Convert]::FromBase64String('${contentB64}')`,
@@ -193,7 +200,9 @@ export async function executeWriteViaPwshMcp({ ctx, client, exec, args, cwd, tas
   }
 
   const hostPath = resolveHostPath(fsService, target)
-  const script = buildAtomicWriteScript(hostPath, args.content)
+  const opLabel = before === null ? FsOperations.CREATE : FsOperations.UPDATE
+  const byteLen = Buffer.byteLength(args.content, 'utf8')
+  const script = buildAtomicWriteScript(hostPath, args.content, `write (${opLabel}) ${target.displayPath} (${byteLen} bytes)`)
   const run = await client.executeCommand({
     code: script,
     description: `Write file: ${target.displayPath}`,
@@ -248,7 +257,8 @@ export async function executeEditViaPwshMcp({ ctx, client, exec, args, cwd, task
 
   const after = applyLiteralEdit(before, args.old_string, args.new_string, args.replace_all === true)
   const hostPath = resolveHostPath(fsService, target)
-  const script = buildAtomicWriteScript(hostPath, after)
+  const byteLen = Buffer.byteLength(after, 'utf8')
+  const script = buildAtomicWriteScript(hostPath, after, `edit ${target.displayPath} (${byteLen} bytes)`)
   const run = await client.executeCommand({
     code: script,
     description: `Edit file: ${target.displayPath}`,

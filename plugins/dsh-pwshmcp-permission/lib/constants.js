@@ -102,6 +102,12 @@ export const TerminalPwshMcpStates = new Set([
   PwshMcpStates.OUTCOME_UNKNOWN,
 ])
 
+export const ShellEnvOverrides = Object.freeze({
+  NO_COLOR: '1',
+  PAGER: 'cat',
+  GIT_PAGER: 'cat',
+})
+
 export const Defaults = Object.freeze({
   PRESET: PresetNames.PWSHMCP_WORKSPACE,
   COMMAND: 'C:/Program Files/PwshMCP/PwshMcp.Host.exe',
@@ -109,7 +115,8 @@ export const Defaults = Object.freeze({
   DISPLAY_NAME: 'DeepSeek Harness',
   POLL_INTERVAL_MS: 200,
   RPC_TIMEOUT_MS: 30_000,
-  COMMAND_TIMEOUT_MS: 600_000,
+  COMMAND_TIMEOUT_MS: 120_000,
+  MAX_COMMAND_TIMEOUT_MS: 600_000,
   MAX_DESCRIPTION_CHARS: 1000,
   MAX_TASK_NAME_CHARS: 200,
 })

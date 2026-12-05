@@ -14,6 +14,7 @@ import {
   PwshMcpStates,
   ResultKinds,
   SandboxModes,
+  ShellEnvOverrides,
   ToolNames,
 } from '../lib/constants.js'
 import { buildAtomicWriteScript } from '../lib/fs-bridge.js'
@@ -22,7 +23,16 @@ import { PwshMcpClientError } from '../lib/mcp-client.js'
 /**
  * Minimal in-memory DSH Cordis context harness for testing `tools/execute`.
  */
-function createHarness({ currentPreset = PresetNames.PWSHMCP_WORKSPACE, workspaceRoot, files = new Map(), mockExec }) {
+function createHarness({
+  currentPreset = PresetNames.PWSHMCP_WORKSPACE,
+  workspaceRoot,
+  files = new Map(),
+  mockExec,
+  shellService = {
+    sandboxMode: SandboxModes.WORKSPACE_WRITE,
+    config: { timeoutMs: 120_000, maxTimeoutMs: 600_000 },
+  },
+}) {
   const listeners = new Map()
   const observed = []
   const disposers = []
@@ -80,6 +90,7 @@ function createHarness({ currentPreset = PresetNames.PWSHMCP_WORKSPACE, workspac
         return { mode: SandboxModes.WORKSPACE_WRITE, workspaceRoot }
       },
     },
+    shell: shellService,
     fs: fsService,
     shellEnv: {
       collect() {
@@ -227,10 +238,12 @@ test('proactive out-of-workspace pwsh write routes directly to PwshMCP with cano
     assert.equal(h.executedCommands.length, 1)
     assert.equal(h.executedCommands[0].privilege, PwshMcpPrivileges.ELEVATED)
     assert.equal(h.executedCommands[0].description, 'Write outside file')
-    assert.deepEqual(h.executedCommands[0].env, { DSH_WORKSPACE: ws })
+    assert.deepEqual(h.executedCommands[0].env, { ...ShellEnvOverrides, DSH_WORKSPACE: ws })
+    assert.equal(h.executedCommands[0].timeoutSeconds, 120)
     assert.equal(res.isError, false)
     assert.equal(res.value.kind, ResultKinds.FOREGROUND)
     assert.equal(res.value.exitCode, 0)
+    assert.equal(res.value.timeoutMs, 120_000)
     assert.equal(res.value.stdout.text, 'pwshmcp-ok\n')
     assert.equal(res.value.sandbox.mode, SandboxModes.WORKSPACE_WRITE)
     assert.equal(res.value.sandbox.denied, false)
@@ -320,6 +333,7 @@ test('out-of-workspace write catches FS_SANDBOX_DENIED, writes via PwshMCP, and 
     assert.equal(res.isError, false)
     assert.equal(h.executedCommands.length, 1)
     assert.equal(h.executedCommands[0].privilege, PwshMcpPrivileges.ELEVATED)
+    assert.ok(h.executedCommands[0].code.startsWith(`# write (create) ${targetPath} (`))
     assert.deepEqual(res.value, {
       path: targetPath,
       operation: FsOperations.CREATE,
@@ -370,6 +384,7 @@ test('out-of-workspace edit validates old_string before calling PwshMCP and retu
     )
     assert.equal(okRes.isError, false)
     assert.equal(h.executedCommands.length, 1)
+    assert.ok(h.executedCommands[0].code.startsWith(`# edit ${targetPath} (`))
     assert.deepEqual(okRes.value, {
       path: targetPath,
       before: 'alpha=1\nbeta=2\n',
@@ -428,5 +443,47 @@ test('buildAtomicWriteScript atomically creates and overwrites UTF-8 files with 
     assert.equal(fs.readFileSync(filePath, 'utf8'), secondContent)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('aligns shell timeout clamping and omits sandbox field when mounted shell has no sandboxMode', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ws-'))
+  const h = createHarness({
+    workspaceRoot: ws,
+    shellService: {
+      sandboxMode: undefined,
+      config: { timeoutMs: 90_000, maxTimeoutMs: 180_000 },
+    },
+  })
+  try {
+    const res1 = await h.dispatch(
+      {
+        name: ToolNames.PWSH,
+        arguments: { command: 'Set-Content D:\\Outside\\a.txt "hi"', description: 'Default timeout test' },
+        agent: h.agent,
+        signal: new AbortController().signal,
+      },
+      async () => ({ isError: false, value: {}, content: [] }),
+    )
+    assert.equal(res1.isError, false)
+    assert.equal(res1.value.timeoutMs, 90_000)
+    assert.equal(h.executedCommands[0].timeoutSeconds, 90)
+    assert.equal('sandbox' in res1.value, false)
+
+    const res2 = await h.dispatch(
+      {
+        name: ToolNames.PWSH,
+        arguments: { command: 'Set-Content D:\\Outside\\b.txt "hi"', description: 'Clamped timeout test', timeoutMs: 999_999 },
+        agent: h.agent,
+        signal: new AbortController().signal,
+      },
+      async () => ({ isError: false, value: {}, content: [] }),
+    )
+    assert.equal(res2.isError, false)
+    assert.equal(res2.value.timeoutMs, 180_000)
+    assert.equal(h.executedCommands[1].timeoutSeconds, 180)
+  } finally {
+    h.dispose()
+    fs.rmSync(ws, { recursive: true, force: true })
   }
 })
